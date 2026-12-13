@@ -45,6 +45,7 @@ public class SpigotPlugin extends JavaPlugin {
     private boolean needsSetup = false;
     private boolean polarLoaderAvailable = false;
     private volatile boolean polarEnabledBeforeBridgeInit = false;
+    private boolean usingExternalPacketEvents = false;
     private LibraryBootstrap libraryBootstrap;
     private SignedVelocityBootstrap signedVelocityBootstrap;
 
@@ -62,8 +63,13 @@ public class SpigotPlugin extends JavaPlugin {
             needsSetup = true;
         }
 
-        libraryBootstrap.loadPacketEventsLibraries();
-        loadPacketEvents();
+        if (isExternalPacketEventsInstalled()) {
+            usingExternalPacketEvents = true;
+            getLogger().info("Detected standalone PacketEvents plugin; reusing server PacketEvents runtime.");
+        } else {
+            libraryBootstrap.loadPacketEventsLibraries();
+            loadPacketEvents();
+        }
     }
 
     @Override
@@ -127,7 +133,9 @@ public class SpigotPlugin extends JavaPlugin {
     }
 
     private void initializePluginWithPanelUrl(String panelUrl, boolean lateBootstrap) {
-        initPacketEvents();
+        if (!usingExternalPacketEvents) {
+            initPacketEvents();
+        }
 
         BootConfig.Mode mode = bootConfig.getMode();
 
@@ -216,7 +224,7 @@ public class SpigotPlugin extends JavaPlugin {
         signedVelocityBootstrap.shutdown();
         if (bridgeComponent != null) bridgeComponent.disable();
         if (loader != null) loader.shutdown();
-        if (PacketEvents.getAPI() != null) PacketEvents.getAPI().terminate();
+        if (!usingExternalPacketEvents && PacketEvents.getAPI() != null) PacketEvents.getAPI().terminate();
     }
 
     private void registerPolarLoaderCallback() {
@@ -265,6 +273,15 @@ public class SpigotPlugin extends JavaPlugin {
     private void mergeDefaultConfigs() {
         mergeBootConfig();
         CoreConfigBootstrap.updateRuntimeConfigs(getDataFolder().toPath(), pluginLogger);
+    }
+
+    private boolean isExternalPacketEventsInstalled() {
+        try {
+            Class.forName("com.github.retrooper.packetevents.PacketEvents");
+            return true;
+        } catch (ClassNotFoundException ignored) {
+            return getServer().getPluginManager().getPlugin("packetevents") != null;
+        }
     }
 
     private void loadPacketEvents() {

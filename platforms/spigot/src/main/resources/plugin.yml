@@ -7,6 +7,7 @@ website: ${plugin.url}
 api-version: 1.13
 folia-supported: true
 softdepend:
+  - packetevents
   - ProtocolLib
   - ProtocolSupport
   - ViaVersion
