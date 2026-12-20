@@ -1,0 +1,143 @@
+# /punish menu. Slots 1-14 map to these positions of a 6-row inventory:
+#   Row 4: [28, 29, 30, 31, 32, 33, 34] = slots 1-7
+#   Row 5: [37, 38, 39, 40, 41, 42, 43] = slots 8-14
+
+# Slot 1 - Chat Abuse
+1:
+  enabled: true
+  item: "minecraft:feather"
+  ordinal: 6
+  description:
+    - "&7{staff-description}"
+    - ""
+    - "{social-status-line}"
+    - ""
+    - "{click-hint}"
+
+# Slot 2 - Anti-Social
+2:
+  enabled: true
+  item: "minecraft:pufferfish"
+  ordinal: 7
+  description:
+    - "&7{staff-description}"
+    - ""
+    - "{social-status-line}"
+    - ""
+    - "{click-hint}"
+
+# Slot 3 - Targeting
+3:
+  enabled: true
+  item: "minecraft:creeper_head"
+  ordinal: 8
+  description:
+    - "&7{staff-description}"
+    - ""
+    - "{social-status-line}"
+    - ""
+    - "{click-hint}"
+
+# Slot 5 - Team Abuse
+5:
+  enabled: true
+  item: "minecraft:lava_bucket"
+  ordinal: 12
+  description:
+    - "&7{staff-description}"
+    - ""
+    - "{gameplay-status-line}"
+    - ""
+    - "{click-hint}"
+
+# Slot 6 - Game Abuse
+6:
+  enabled: true
+  item: "minecraft:spider_eye"
+  ordinal: 13
+  description:
+    - "&7{staff-description}"
+    - ""
+    - "{gameplay-status-line}"
+    - ""
+    - "{click-hint}"
+
+# Slot 7 - Cheating
+7:
+  enabled: true
+  item: "minecraft:diamond_sword"
+  ordinal: 14
+  description:
+    - "&7{staff-description}"
+    - ""
+    - "{gameplay-status-line}"
+    - ""
+    - "{click-hint}"
+
+# Slot 8 - Bad Content (Row 2)
+8:
+  enabled: true
+  item: "minecraft:ink_sac"
+  ordinal: 9
+  description:
+    - "&7{staff-description}"
+    - ""
+    - "{social-status-line}"
+    - ""
+    - "{click-hint}"
+
+# Slot 9 - Bad Username
+9:
+  enabled: true
+  item: "minecraft:name_tag"
+  ordinal: 10
+  description:
+    - "&7{staff-description}"
+    - ""
+    - "{click-hint}"
+
+# Slot 10 - Bad Skin
+10:
+  enabled: true
+  item: "minecraft:armor_stand"
+  ordinal: 11
+  description:
+    - "&7{staff-description}"
+    - ""
+    - "{click-hint}"
+
+# Slot 12 - Game Trading
+12:
+  enabled: true
+  item: "minecraft:gold_ingot"
+  ordinal: 15
+  description:
+    - "&7{staff-description}"
+    - ""
+    - "{gameplay-status-line}"
+    - ""
+    - "{click-hint}"
+
+# Slot 13 - Account Abuse
+13:
+  enabled: true
+  item: "minecraft:experience_bottle"
+  ordinal: 16
+  description:
+    - "&7{staff-description}"
+    - ""
+    - "{gameplay-status-line}"
+    - ""
+    - "{click-hint}"
+
+# Slot 14 - Systems Abuse
+14:
+  enabled: true
+  item: "minecraft:repeater"
+  ordinal: 17
+  description:
+    - "&7{staff-description}"
+    - ""
+    - "{gameplay-status-line}"
+    - ""
+    - "{click-hint}"

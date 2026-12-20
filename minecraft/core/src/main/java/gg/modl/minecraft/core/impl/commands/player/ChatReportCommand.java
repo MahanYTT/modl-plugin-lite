@@ -1,0 +1,68 @@
+package gg.modl.minecraft.core.impl.commands.player;
+
+import revxrsal.commands.annotation.Command;
+import revxrsal.commands.annotation.Description;
+import revxrsal.commands.command.CommandActor;
+import gg.modl.minecraft.api.AbstractPlayer;
+import gg.modl.minecraft.core.Platform;
+import gg.modl.minecraft.core.cache.CachedProfile.CooldownReservation;
+import gg.modl.minecraft.core.command.PlayerOnly;
+import gg.modl.minecraft.core.command.PlayerTargets;
+import gg.modl.minecraft.core.locale.LocaleManager;
+import gg.modl.minecraft.core.player.PlayerName;
+import gg.modl.minecraft.core.service.ChatMessageCache;
+import gg.modl.minecraft.core.service.ReportChatLog;
+import gg.modl.minecraft.core.service.ReportTicket;
+import gg.modl.minecraft.core.service.TicketService;
+import gg.modl.minecraft.core.service.TicketKind;
+import lombok.RequiredArgsConstructor;
+
+import static gg.modl.minecraft.core.util.Java8Collections.mapOf;
+
+@RequiredArgsConstructor
+public class ChatReportCommand {
+    private final Platform platform;
+    private final LocaleManager localeManager;
+    private final ChatMessageCache chatMessageCache;
+    private final TicketService ticketUtil;
+    private final PlayerTargets targets;
+
+    @Command("chatreport")
+    @Description("Report a player for chat violations (automatically includes recent chat logs)")
+    @PlayerOnly
+    public void chatReport(CommandActor actor, PlayerName target) {
+        if (ticketUtil.checkCooldown(actor, TicketKind.CHAT_REPORT)) return;
+
+        AbstractPlayer reporter = platform.getAbstractPlayer(actor.uniqueId(), false);
+
+        if (reporter == null) {
+            actor.reply(localeManager.getMessage("general.player_not_found"));
+            return;
+        }
+
+        targets.withPlayer(actor, target, targetPlayer -> report(actor, reporter, targetPlayer));
+    }
+
+    private void report(CommandActor actor, AbstractPlayer reporter, AbstractPlayer targetPlayer) {
+        if (ticketUtil.denySelfReport(actor, reporter, targetPlayer)) return;
+
+        ReportChatLog chatLog = chatMessageCache.getChatLogForReport(targetPlayer.getUuid().toString());
+
+        if (chatLog.isEmpty()) {
+            actor.reply(localeManager.getMessage("messages.no_chat_logs_available", mapOf("player", targetPlayer.getUsername())));
+            return;
+        }
+
+        ReportTicket ticket = ReportTicket.builder()
+            .reporter(reporter)
+            .target(targetPlayer)
+            .chatReport(true)
+            .chatLog(chatLog)
+            .createdServer(platform.getPlayerServer(actor.uniqueId()))
+            .build();
+
+        CooldownReservation reservation = ticketUtil.reserve(actor, ticket.kind());
+        if (reservation == null) return;
+        ticketUtil.submitFinishedTicket(actor, ticket.toRequest(), ticket.kind(), reservation);
+    }
+}

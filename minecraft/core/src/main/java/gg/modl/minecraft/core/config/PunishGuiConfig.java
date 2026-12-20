@@ -1,0 +1,98 @@
+package gg.modl.minecraft.core.config;
+
+import gg.modl.minecraft.core.config.yaml.CoreManagedConfigs;
+import gg.modl.minecraft.core.util.PluginLogger;
+import gg.modl.minecraft.core.util.YamlValues;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+import org.jspecify.annotations.Nullable;
+
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+
+@Data
+public class PunishGuiConfig {
+    public static final int MAX_PUNISHMENT_SLOTS = 14;
+    private static final String SECTION = "punish_gui";
+    private final Map<Integer, PunishSlotConfig> slots = new HashMap<>();
+
+    @Data @NoArgsConstructor
+    public static class PunishSlotConfig {
+        private @Nullable String item;
+        private @Nullable List<String> description;
+        private @Nullable Integer ordinal;
+        private int slotNumber;
+        private boolean enabled = false;
+    }
+
+    public static PunishGuiConfig read(Path dataDirectory, PluginLogger logger) {
+        Map<?, ?> section = GuiSections.configured(dataDirectory, CoreManagedConfigs.PUNISH_GUI, SECTION);
+        if (section == null) {
+            logger.debug("No punish_gui section found, using defaults");
+            return createDefault();
+        }
+        PunishGuiConfig config = parse(section, logger::warning);
+        logger.debug("Loaded " + config.slots.size() + " punishment slots from config");
+        return config;
+    }
+
+    public static PunishGuiConfig createDefault() {
+        return parse(GuiSections.packaged(CoreManagedConfigs.PUNISH_GUI, SECTION), problem -> {
+            throw new IllegalStateException("The packaged punish_gui.yml is invalid: " + problem);
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private static PunishGuiConfig parse(Map<?, ?> section, Consumer<String> problems) {
+        PunishGuiConfig config = new PunishGuiConfig();
+        for (Map.Entry<?, ?> entry : section.entrySet()) {
+            try {
+                int slotNumber;
+                Object key = entry.getKey();
+                if (key instanceof Integer) slotNumber = (Integer) key;
+                else if (key instanceof String) slotNumber = Integer.parseInt((String) key);
+                else continue;
+
+                if (slotNumber < 1 || slotNumber > MAX_PUNISHMENT_SLOTS) continue;
+
+                Object value = entry.getValue();
+                if (!(value instanceof Map)) {
+                    problems.accept("Skipping punish GUI slot " + slotNumber + ": expected a mapping but got "
+                            + (value == null ? "null" : value.getClass().getSimpleName()));
+                    continue;
+                }
+
+                config.slots.put(slotNumber, parseSlotConfig(slotNumber, (Map<String, Object>) value));
+            } catch (RuntimeException e) {
+                problems.accept("Skipping invalid punish GUI slot '" + entry.getKey() + "': " + e.getMessage());
+            }
+        }
+        return config;
+    }
+
+    private static PunishSlotConfig parseSlotConfig(int slotNumber, Map<String, Object> data) {
+        PunishSlotConfig config = new PunishSlotConfig();
+        config.setSlotNumber(slotNumber);
+
+        if (data.containsKey("enabled")) config.setEnabled(YamlValues.coerceBoolean(data.get("enabled"), config.isEnabled()));
+        Object item = data.get("item");
+        if (item != null) config.setItem(String.valueOf(item));
+        if (data.containsKey("ordinal")) {
+            Object val = data.get("ordinal");
+            if (val instanceof Number) config.setOrdinal(((Number) val).intValue());
+            else if (val instanceof String) {
+                try { config.setOrdinal(Integer.parseInt((String) val)); } catch (NumberFormatException ignored) {}
+            }
+        }
+        if (data.containsKey("description")) config.setDescription(YamlValues.coerceStringList(data.get("description")));
+
+        return config;
+    }
+
+    public @Nullable PunishSlotConfig getSlot(int slotNumber) {
+        return slots.get(slotNumber);
+    }
+}

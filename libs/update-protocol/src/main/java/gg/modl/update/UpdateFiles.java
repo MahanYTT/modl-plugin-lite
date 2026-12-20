@@ -1,0 +1,366 @@
+package gg.modl.update;
+
+import org.jspecify.annotations.Nullable;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.DirectoryIteratorException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
+
+public final class UpdateFiles {
+    public static final String DIRECTORY = "updates";
+    public static final String VERSIONS = "versions";
+    public static final String RUN = "run";
+    public static final String PENDING = "pending.json";
+    public static final String COMMITTED = "committed.json";
+    public static final String LAST_FAILURE = "last-failure.json";
+    public static final int MAX_STATE_BYTES = 64 * 1024;
+
+    private static final String TEMPORARY_SUFFIX = ".tmp";
+    private static final long STALE_TEMPORARY_MILLIS = TimeUnit.MINUTES.toMillis(10);
+    private static final String PENDING_MONITOR = "modl update state ";
+    private static final Set<PosixFilePermission> OWNER_ONLY =
+        EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
+
+    private final Path root;
+    private final JsonMaps json;
+
+    public UpdateFiles(Path dataDirectory, JsonMaps json) {
+        this.root = dataDirectory.toAbsolutePath().normalize().resolve(DIRECTORY);
+        this.json = json;
+    }
+
+    public Path root() {
+        return root;
+    }
+
+    public Path pendingFile() {
+        return root.resolve(PENDING);
+    }
+
+    public Path committedFile() {
+        return root.resolve(COMMITTED);
+    }
+
+    public Path lastFailureFile() {
+        return root.resolve(LAST_FAILURE);
+    }
+
+    public Path versionDirectory(ReleaseVersion version) {
+        return root.resolve(VERSIONS).resolve(version.toString());
+    }
+
+    public Path runDirectory() {
+        return root.resolve(RUN);
+    }
+
+    public String relativeArtifact(ReleaseVersion version, ArtifactKind kind) {
+        return VERSIONS + "/" + version + "/" + kind.fileName(version);
+    }
+
+    public Path envelope(ReleaseVersion version) {
+        return versionDirectory(version).resolve(SignedRelease.ENVELOPE_FILE);
+    }
+
+    public Path resolve(String relativeArtifact) throws UpdateStateException {
+        Path resolved = root.resolve(relativeArtifact).normalize();
+        if (!resolved.startsWith(root.resolve(VERSIONS)) || resolved.equals(root.resolve(VERSIONS))) {
+            throw new UpdateStateException(root, "names an artifact outside " + root.resolve(VERSIONS) + ": " + relativeArtifact);
+        }
+        return resolved;
+    }
+
+    public ReleaseVersion versionOf(String relativeArtifact) throws UpdateStateException {
+        Path relative = root.resolve(VERSIONS).relativize(resolve(relativeArtifact));
+        ReleaseVersion version = relative.getNameCount() == 2 ? ReleaseVersion.tryParse(relative.getName(0).toString()) : null;
+        if (version == null) {
+            throw new UpdateStateException(root, "names an artifact without a version folder: " + relativeArtifact);
+        }
+        return version;
+    }
+
+    public boolean hasState() {
+        return Files.exists(pendingFile()) || Files.exists(committedFile());
+    }
+
+    public @Nullable UpdateTransaction readPending() throws UpdateStateException {
+        JsonFields fields = read(pendingFile());
+        if (fields == null) {
+            return null;
+        }
+        try {
+            return UpdateTransaction.fromJson(fields);
+        } catch (InvalidJsonFieldException | RuntimeException e) {
+            throw new UpdateStateException(pendingFile(), "is damaged (" + e.getMessage() + ")", e);
+        }
+    }
+
+    public void writePending(UpdateTransaction transaction) throws IOException {
+        synchronized (pendingMonitor()) {
+            writeAtomically(pendingFile(), json.write(transaction.toJson()));
+        }
+    }
+
+    public UpdateTransaction replacePending(UpdateTransaction transaction) throws IOException {
+        synchronized (pendingMonitor()) {
+            UpdateTransaction written = transaction.keepingTimeoutOf(readPending());
+            writeAtomically(pendingFile(), json.write(written.toJson()));
+            return written;
+        }
+    }
+
+    public @Nullable UpdateTransaction updatePending(String transactionId, UnaryOperator<UpdateTransaction> change)
+            throws IOException {
+        synchronized (pendingMonitor()) {
+            UpdateTransaction current = readPending();
+            if (current == null || !current.id().equals(transactionId)) {
+                return null;
+            }
+            UpdateTransaction changed = change.apply(current);
+            if (changed != current) {
+                writeAtomically(pendingFile(), json.write(changed.toJson()));
+            }
+            return changed;
+        }
+    }
+
+    public void deletePending() throws IOException {
+        synchronized (pendingMonitor()) {
+            deleteDurably(pendingFile());
+        }
+    }
+
+    private Object pendingMonitor() {
+        return (PENDING_MONITOR + pendingFile()).intern();
+    }
+
+    public @Nullable CommittedUpdate readCommitted() throws UpdateStateException {
+        JsonFields fields = read(committedFile());
+        if (fields == null) {
+            return null;
+        }
+        try {
+            return CommittedUpdate.fromJson(fields);
+        } catch (InvalidJsonFieldException | RuntimeException e) {
+            throw new UpdateStateException(committedFile(), "is damaged (" + e.getMessage() + ")", e);
+        }
+    }
+
+    public void writeCommitted(CommittedUpdate committed) throws IOException {
+        writeAtomically(committedFile(), json.write(committed.toJson()));
+    }
+
+    public @Nullable FailedUpdate readLastFailure() throws UpdateStateException {
+        JsonFields fields = read(lastFailureFile());
+        if (fields == null) {
+            return null;
+        }
+        try {
+            return FailedUpdate.fromJson(fields);
+        } catch (InvalidJsonFieldException | RuntimeException e) {
+            throw new UpdateStateException(lastFailureFile(), "is damaged (" + e.getMessage() + ")", e);
+        }
+    }
+
+    public void writeLastFailure(FailedUpdate failure) throws IOException {
+        writeAtomically(lastFailureFile(), json.write(failure.toJson()));
+    }
+
+    public void deleteLastFailure() throws IOException {
+        deleteDurably(lastFailureFile());
+    }
+
+    public UpdateState readState() throws UpdateStateException {
+        UpdateTransaction pending = readPending();
+        CommittedUpdate committed = readCommitted();
+        return new UpdateState(committed != null && committed.commits(pending) ? null : pending, committed,
+            committed != null && committed.commits(pending));
+    }
+
+    public void writeAtomically(Path target, byte[] content) throws IOException {
+        Path directory = parentOf(target);
+        Files.createDirectories(directory);
+        Path temporary = Files.createTempFile(directory, target.getFileName() + ".", TEMPORARY_SUFFIX);
+        try {
+            try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE)) {
+                restrictToOwner(temporary);
+                OutputStream output = Channels.newOutputStream(channel);
+                output.write(content);
+                output.flush();
+                channel.force(true);
+            }
+            moveAtomically(temporary, target);
+        } catch (IOException | RuntimeException e) {
+            discard(temporary, e);
+            throw e;
+        }
+        syncDirectory(directory);
+        deleteStaleTemporaries(directory, target.getFileName().toString());
+    }
+
+    private static void deleteStaleTemporaries(Path directory, String targetName) {
+        long staleBefore = System.currentTimeMillis() - STALE_TEMPORARY_MILLIS;
+        String prefix = targetName + ".";
+        DirectoryStream.Filter<Path> temporaries = entry -> {
+            String name = entry.getFileName().toString();
+            return name.startsWith(prefix) && name.endsWith(TEMPORARY_SUFFIX);
+        };
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory, temporaries)) {
+            for (Path entry : entries) {
+                deleteIfOlder(entry, staleBefore);
+            }
+        } catch (IOException | DirectoryIteratorException unlisted) {
+            return;
+        }
+    }
+
+    private static void deleteIfOlder(Path file, long staleBefore) {
+        try {
+            if (Files.getLastModifiedTime(file).toMillis() < staleBefore) {
+                Files.deleteIfExists(file);
+            }
+        } catch (IOException undeletable) {
+            return;
+        }
+    }
+
+    public List<Path> deleteVersionsExcept(Set<ReleaseVersion> kept) {
+        Path versions = root.resolve(VERSIONS);
+        List<Path> remaining = new ArrayList<Path>();
+        if (!Files.isDirectory(versions)) {
+            return remaining;
+        }
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(versions)) {
+            for (Path entry : entries) {
+                ReleaseVersion version = ReleaseVersion.tryParse(entry.getFileName().toString());
+                if ((version == null || !kept.contains(version)) && !deletedTree(entry)) {
+                    remaining.add(entry);
+                }
+            }
+        } catch (IOException | DirectoryIteratorException unlisted) {
+            remaining.add(versions);
+        }
+        return remaining;
+    }
+
+    private static boolean deletedTree(Path entry) {
+        try {
+            deleteTree(entry);
+            return true;
+        } catch (IOException undeletable) {
+            return false;
+        }
+    }
+
+    private static void discard(Path temporary, Exception failure) {
+        try {
+            Files.deleteIfExists(temporary);
+        } catch (IOException e) {
+            failure.addSuppressed(e);
+        }
+    }
+
+    private @Nullable JsonFields read(Path file) throws UpdateStateException {
+        byte[] content;
+        try (InputStream input = Files.newInputStream(file)) {
+            content = readAtMost(input, file);
+        } catch (NoSuchFileException e) {
+            return null;
+        } catch (UpdateStateException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new UpdateStateException(file, "could not be read (" + e.getMessage() + ")", e);
+        }
+        try {
+            Map<String, Object> values = json.read(content);
+            if (values == null) {
+                throw new UpdateStateException(file, "is empty");
+            }
+            return new JsonFields(values, file.getFileName().toString());
+        } catch (UpdateStateException e) {
+            throw e;
+        } catch (IOException | RuntimeException e) {
+            throw new UpdateStateException(file, "is not valid JSON", e);
+        }
+    }
+
+    private static byte[] readAtMost(InputStream input, Path file) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        byte[] chunk = new byte[8192];
+        int read;
+        while ((read = input.read(chunk)) >= 0) {
+            buffer.write(chunk, 0, read);
+            if (buffer.size() > MAX_STATE_BYTES) {
+                throw new UpdateStateException(file, "is larger than " + MAX_STATE_BYTES + " bytes");
+            }
+        }
+        return buffer.toByteArray();
+    }
+
+    private static void moveAtomically(Path source, Path target) throws IOException {
+        try {
+            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private static void deleteDurably(Path file) throws IOException {
+        if (Files.deleteIfExists(file)) {
+            syncDirectory(parentOf(file));
+        }
+    }
+
+    static void restrictToOwner(Path file) {
+        try {
+            Files.setPosixFilePermissions(file, OWNER_ONLY);
+        } catch (UnsupportedOperationException | IOException ignored) {
+            return;
+        }
+    }
+
+    private static Path parentOf(Path file) {
+        Path parent = file.toAbsolutePath().getParent();
+        if (parent == null) {
+            throw new IllegalArgumentException("An update state file needs a parent directory: " + file);
+        }
+        return parent;
+    }
+
+    private static void syncDirectory(Path directory) {
+        try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+            channel.force(true);
+        } catch (IOException | RuntimeException ignored) {
+            return;
+        }
+    }
+
+    static void deleteTree(Path path) throws IOException {
+        if (Files.isDirectory(path) && !Files.isSymbolicLink(path)) {
+            try (DirectoryStream<Path> children = Files.newDirectoryStream(path)) {
+                for (Path child : children) {
+                    deleteTree(child);
+                }
+            }
+        }
+        Files.deleteIfExists(path);
+    }
+}
